@@ -9,6 +9,13 @@ vi.setConfig({ testTimeout: 30_000 });
 let snapshot = SnapshotSchema.parse({ generatedAt: null });
 let draft = false;
 vi.mock('next/headers', () => ({ draftMode: async () => ({ isEnabled: draft }), cookies: async () => ({ get: () => undefined }) }));
+// A fake copy-file adapter, so the test is the same on every site: one project page with copy.
+const FILE_PAGE = { intro: ['Intro from the copy file'], abovePaymentPlan: [], faqs: [] };
+vi.mock('../src/lib/content/page-files', () => ({
+  fileIndex: () => [{ kind: 'project', target: 'sample-project', path: '/projects/sample-project', name: 'Sample', title: 'Sample', publishedAt: null, updatedAt: null }],
+  fileSitePage: (kind: string, target: string) => (kind === 'project' && target === 'sample-project' ? FILE_PAGE : null),
+  fileMeta: () => ({}),
+}));
 vi.mock('../src/lib/content/snapshot', () => ({ readSnapshot: () => snapshot, snapshotHasContent: () => false }));
 
 const env = process.env as Record<string, string | undefined>;
@@ -22,21 +29,14 @@ const api = (handler: (url: URL) => Response | Promise<Response>) =>
   vi.stubGlobal('fetch', async (input: string) => { const url = new URL(input); calls.push(`${url.pathname}${url.search}`); return handler(url); });
 const down = () => vi.stubGlobal('fetch', async (input: string) => { calls.push(String(input)); throw new Error('connection refused'); });
 
-// The page every test reads: the site's own file copy of a landing page, else a project page (whatever the site has).
 const load = async () => {
   const files = await import('../src/lib/content/page-files');
   const pages = await import('../src/lib/content/pages');
-  const index = files.fileIndex();
-  const landing = index.find((item) => item.kind === 'landing') ?? index.find((item) => item.kind === 'project')!;
-  const schema = landing.kind === 'landing' ? pages.LandingContentSchema : pages.ProjectEditorialSchema;
+  const landing = files.fileIndex()[0]!;
+  const schema = pages.ProjectEditorialSchema;
   /** Changes one visible string so the source of a page can be told apart. */
-  const mark = (content: unknown, text: string) => {
-    const c = JSON.parse(JSON.stringify(content)) as Record<string, unknown>;
-    if (landing.kind === 'landing') c.h1 = text;
-    else (c.intro as string[])[0] = text;
-    return c;
-  };
-  const shown = (content: unknown) => (landing.kind === 'landing' ? (content as { h1: string }).h1 : (content as { intro: string[] }).intro[0]);
+  const mark = (content: unknown, text: string) => ({ ...(content as object), intro: [text] });
+  const shown = (content: unknown) => (content as { intro: string[] }).intro[0];
   return { files, landing, schema, mark, shown, ...pages, ...(await import('../src/lib/content/site-pages')) };
 };
 
