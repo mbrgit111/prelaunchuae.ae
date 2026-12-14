@@ -166,3 +166,10 @@ describe('preview redirect and tokens', () => {
     expect(fillTokens('[{{constructor}}][{{area:constructor.projects}}][{{developer:constructor.priceFrom}}][{{project:constructor.priceFrom}}][{{year}}]', ctx)).toBe('[][][][][2027]');
   });
 });
+
+describe('a page title without a description', () => {
+  it('is accepted (the page keeps its own description)', async () => {
+    const { PageMetaSchema } = await import('../src/lib/content/page-types');
+    expect(PageMetaSchema.safeParse({ title: 'a', description: '' }).success).toBe(true);
+  });
+});

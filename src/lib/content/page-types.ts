@@ -49,7 +49,7 @@ export type ProjectEditorialContent = z.infer<typeof ProjectEditorialSchema>;
 /** kind "page-meta": title and description for a fixed page, keyed by its path. */
 export const PageMetaSchema = z.object({
   title: z.string().min(1),
-  description: z.string().min(1),
+  description: z.string(), // the desk allows a title without a description; the page then keeps its own,
   absoluteTitle: z.boolean().nullish().transform((v) => v ?? undefined),
 });
 export type PageMeta = z.infer<typeof PageMetaSchema>;
