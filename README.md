@@ -2,6 +2,7 @@
 
 
 
+
 Only the pre-launch projects of the REM Off-Plan portal (status New launch and Coming soon; no sold-out and no ready-to-buy projects), across the UAE, for MBR Properties.
 A copy of the Net Capital engine (same pages, forms, blog and backend connection) in the PrelaunchUAE brand (Brand Guidelines v1.0, Nov 2026):
 Midnight Ink, Launch Amber, Desert Sand, Sora headlines, Manrope text. What still needs MBR: `NEEDS-FROM-MBR.md`. Going online: `DEPLOY-GUIDE.md`.
