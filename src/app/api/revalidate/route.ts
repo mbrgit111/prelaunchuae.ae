@@ -40,6 +40,14 @@ export async function POST(request: Request) {
     for (const tag of tags) revalidateTag(tag, 'max');
     return NextResponse.json({ ok: true, paths: 0, tags: tags.length }, { headers: noStore });
   }
+  // An SEO page (page.published / page.unpublished) changed. Stale-while-revalidate, never a hard expire and never a path
+  // refresh: a hard-expired page on a route with dynamicParams = false (area, bedroom and post pages) answers 404 until the next
+  // deploy. Every page read carries its own tag (and sitemap reads the index tag), so the tags alone refresh the right pages:
+  // the next visit may still show the old page, the one after shows the new one.
+  if (payload.event === 'page.published' || payload.event === 'page.unpublished') {
+    for (const tag of tags) revalidateTag(tag, 'max');
+    return NextResponse.json({ ok: true, paths: 0, tags: tags.length }, { headers: noStore });
+  }
   // An article or an SEO page (event post.* / page.published / page.unpublished) went live, changed or was taken down: data first, so the next visit fetches fresh content, then the pages.
   for (const tag of tags) revalidateTag(tag, { expire: 0 });
   for (const path of paths) revalidatePath(path);
