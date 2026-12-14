@@ -12,3 +12,5 @@ const bySlug: Record<string, ProjectEditorial> = {
 export function projectEditorial(slug: string): ProjectEditorial | undefined {
   return bySlug[slug];
 }
+
+export const projectEditorialSlugs = (): string[] => Object.keys(bySlug);

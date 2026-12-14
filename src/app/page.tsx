@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { copy } from '@/site';
 import { siteStats } from '@/data/insights';
-import { pageMetadata } from '@/lib/seo';
+import { pageMetadataFor } from '@/lib/content/page-metadata';
 import { Hero } from '@/components/sections/Hero';
 import { FeaturedProjects } from '@/components/sections/FeaturedProjects';
 import { DevelopersSection } from '@/components/sections/DevelopersSection';
@@ -15,7 +15,7 @@ import {
 
 export async function generateMetadata(): Promise<Metadata> {
   const stats = await siteStats();
-  return pageMetadata({
+  return pageMetadataFor({
     ...copy.seo.home({ projects: stats.projects, selling: stats.selling, minPrice: stats.lowestPrice, areas: stats.areas }),
     absoluteTitle: true,
     path: '/',

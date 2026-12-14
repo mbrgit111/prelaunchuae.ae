@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { copy } from '@/site';
 import { planStats, siteStats } from '@/data/insights';
-import { pageMetadata } from '@/lib/seo';
+import { pageMetadataFor } from '@/lib/content/page-metadata';
 import { InvestmentAngle, RegisterBand } from '@/components/sections/MoreSections';
 import { WhyDubai } from '@/components/sections/HomeSections';
 import { Flag } from '@/components/ui/Flag';
@@ -10,7 +10,7 @@ import { PageHero } from '@/components/ui/PageHero';
 import { Section } from '@/components/ui/Section';
 
 const w = copy.pages.why;
-export const metadata = pageMetadata({ ...copy.seo.why, absoluteTitle: true, path: '/why-dubai' });
+export const generateMetadata = () => pageMetadataFor({ ...copy.seo.why, absoluteTitle: true, path: '/why-dubai' });
 
 /** Why Dubai, and why off-plan: general points (flagged until sourced), then the payment facts counted from the data. */
 export default async function WhyDubaiPage() {

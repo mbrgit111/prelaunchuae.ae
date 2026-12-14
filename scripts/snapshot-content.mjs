@@ -26,6 +26,34 @@ const get = async (path) => {
   return res.json();
 };
 
+// SEO pages (landing, project copy, page titles). An API that has not got the route yet (404) or has no
+// pages gives an empty section, which the site reads as "use the copy files". An API that cannot be reached keeps the old section.
+const savedBefore = () => {
+  try {
+    return JSON.parse(readFileSync(FILE, "utf8"));
+  } catch {
+    return {};
+  }
+};
+async function snapshotPages() {
+  const empty = { index: [], items: {}, meta: {} };
+  let index;
+  try {
+    index = (await get("/pages")).items;
+  } catch (error) {
+    if (/answered 404/.test(String(error?.message))) return empty;
+    return savedBefore().pages ?? empty;
+  }
+  const items = {};
+  for (const page of index) {
+    if (page.kind === "page-meta") continue;
+    items[`${page.kind}:${page.target}`] = await get(`/page?kind=${encodeURIComponent(page.kind)}&target=${encodeURIComponent(page.target)}`);
+  }
+  const meta = index.some((page) => page.kind === "page-meta") ? (await get("/page-meta")).items : {};
+  return { index, items, meta };
+}
+
+const pages = await snapshotPages().catch(() => null);
 try {
   const cards = [];
   let cursor = "";
@@ -40,10 +68,10 @@ try {
   const authors = {};
   for (const slug of new Set(cards.map((c) => c.author?.slug).filter(Boolean))) authors[slug] = await get(`/authors/${encodeURIComponent(slug)}`);
   const [categories, redirects, sitemap] = await Promise.all([get("/categories"), get("/redirects"), get("/sitemap-posts")]);
-  const snapshot = { generatedAt: new Date().toISOString(), apiUrl: new URL(url).origin, contentKey, cards, posts, categories: categories.items, authors, redirects: redirects.items, sitemap: sitemap.items };
+  const snapshot = { generatedAt: new Date().toISOString(), apiUrl: new URL(url).origin, contentKey, cards, posts, categories: categories.items, authors, redirects: redirects.items, sitemap: sitemap.items, pages: pages ?? savedBefore().pages ?? { index: [], items: {}, meta: {} } };
   writeFileSync(FILE, `${JSON.stringify(snapshot, null, 1)}\n`);
   say(cards.length
-    ? `saved ${cards.length} article(s), ${categories.items.length} categories, ${redirects.items.length} redirects.`
+    ? `saved ${cards.length} article(s), ${categories.items.length} categories, ${redirects.items.length} redirects, ${(pages ?? savedBefore().pages ?? { index: [] }).index.length} SEO page(s).`
     : "connected to the MBR desk. No articles are published for this site yet, so the blog stays hidden (this is normal).");
 } catch (error) {
   let had = "no snapshot";
@@ -52,5 +80,11 @@ try {
     had = old.generatedAt ? `the snapshot from ${old.generatedAt}` : "an empty snapshot";
   } catch {}
   say(`API not reachable (${error instanceof Error ? error.message : "error"}). Keeping ${had}.`);
+  // The SEO pages are saved on their own: an API without posts (or a failed posts call) must not stop them.
+  const old = savedBefore();
+  if (pages) {
+    writeFileSync(FILE, `${JSON.stringify({ generatedAt: null, ...old, pages }, null, 1)}\n`);
+    say(`saved ${pages.index.length} SEO page(s) into the snapshot.`);
+  }
 }
 process.exit(0);

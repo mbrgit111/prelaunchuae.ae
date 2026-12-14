@@ -6,7 +6,7 @@ import { areasByEmirate, getAreas } from '@/data/areas';
 import { siteStats } from '@/data/insights';
 import { aed } from '@/lib/format';
 import { itemListSchema } from '@/lib/schema';
-import { pageMetadata } from '@/lib/seo';
+import { pageMetadataFor } from '@/lib/content/page-metadata';
 import { RegisterBand } from '@/components/sections/MoreSections';
 import { AreaCard } from '@/components/ui/AreaCard';
 import { JsonLd } from '@/components/ui/JsonLd';
@@ -19,7 +19,7 @@ export const revalidate = 86400;
 
 export async function generateMetadata(): Promise<Metadata> {
   const s = await siteStats();
-  return pageMetadata({ ...copy.seo.areas({ areas: s.areas, projects: s.projects }), absoluteTitle: true, path: '/areas' });
+  return pageMetadataFor({ ...copy.seo.areas({ areas: s.areas, projects: s.projects }), absoluteTitle: true, path: '/areas' });
 }
 
 /** Every community in the portal: the busiest as cards, then each emirate's areas A to Z. */

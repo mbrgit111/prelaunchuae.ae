@@ -2,6 +2,7 @@ import { cookies, draftMode } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { fetchContent } from '@/lib/content/client';
 import { PREVIEW_COOKIE } from '@/lib/content';
+import { startPagePreview } from '@/lib/content/page-preview';
 import { PostDetailSchema } from '@/lib/content/types';
 
 const noStore = { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' };
@@ -13,8 +14,11 @@ const PREVIEW_SECONDS = 30 * 60;
  * only, the token is kept in a short-lived cookie, and the visitor is sent to the article. Other visitors are not affected.
  */
 export async function GET(request: Request) {
-  const token = new URL(request.url).searchParams.get('token') ?? '';
+  const params = new URL(request.url).searchParams;
+  const token = params.get('token') ?? '';
   if (!/^[A-Za-z0-9_-]{20,100}$/.test(token)) return new NextResponse('This preview link is not valid.', { status: 401, headers: noStore });
+  // An SEO page (landing, project copy, page titles) instead of an article.
+  if (params.get('kind') === 'page') return startPagePreview(token, request.url);
 
   const result = await fetchContent(`/preview/${encodeURIComponent(token)}`, PostDetailSchema, { preview: true });
   if (!result.ok) {

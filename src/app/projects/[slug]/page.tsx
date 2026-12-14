@@ -9,6 +9,7 @@ import { relatedProjects } from '@/data/insights';
 import { aed } from '@/lib/format';
 import { residenceSchema } from '@/lib/schema';
 import { clip, fitTitle, pageMetadata } from '@/lib/seo';
+import { getProjectEditorial } from '@/lib/content/site-pages';
 import { telHref } from '@/lib/contact';
 import { EnquiryForm } from '@/components/forms/EnquiryForm';
 import { PaymentPlans } from '@/components/project/PaymentPlans';
@@ -38,7 +39,7 @@ export const generateStaticParams = async () => (await featuredProjects()).slice
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const p = await getProject((await params).slug);
   if (!p) return {};
-  const editorial = copy.projectEditorial(p.slug);
+  const editorial = await getProjectEditorial(p.slug);
   const displayName = editorial?.displayName ?? p.name;
   const titleBits = editorial?.seo
     ? { title: editorial.seo.title, absoluteTitle: editorial.seo.absoluteTitle }
@@ -88,7 +89,7 @@ function priceRange(u: Project['units'][number]) {
 export default async function ProjectPage({ params }: { params: Promise<{ slug: string }> }) {
   const p = await getProject((await params).slug);
   if (!p) notFound();
-  const editorial = copy.projectEditorial(p.slug);
+  const editorial = await getProjectEditorial(p.slug);
   const displayName = editorial?.displayName ?? p.name;
   const dev = await getDeveloper(p.developerSlug);
   const area = await getArea(areaOf(p));

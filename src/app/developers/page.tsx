@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { getDevelopers, getProjects } from '@/data';
-import { pageMetadata } from '@/lib/seo';
+import { pageMetadataFor } from '@/lib/content/page-metadata';
 import { RegisterBand } from '@/components/sections/MoreSections';
 import { DevelopersDirectory, type DirectoryItem } from '@/components/forms/DevelopersDirectory';
 import { PageHero } from '@/components/ui/PageHero';
@@ -9,7 +9,7 @@ import { HeroFigures } from '@/components/pages/HeroFigures';
 
 export async function generateMetadata(): Promise<Metadata> {
   const developers = await getDevelopers();
-  return pageMetadata({
+  return pageMetadataFor({
     title: 'Off-Plan Developers in Dubai and the UAE',
     description: `${developers.length} developers with projects across Dubai and the UAE, from ${developers[0]?.name ?? 'the largest'} to newer names. See each developer’s projects, areas, prices and completion dates.`,
     path: '/developers',

@@ -1,0 +1,160 @@
+/**
+ * SEO pages for this site (landing pages, project copy, page titles). One place decides where they come from:
+ *
+ *   1. the MBR content API (pages written in the desk). The API is the authority only when the site has pages there:
+ *      a page's own 404 says so ({"error":{"details":{"siteHasPages":true}}}), and then "not found" means "no page".
+ *      A single page is one fetch tagged page:<kind>:<target>; only the list (getPageIndex) reads /v1/public/pages.
+ *   2. content-snapshot.json ("pages" section), the copy saved at build time, when the API cannot be reached, is not
+ *      deployed yet, or is empty;
+ *   3. the copy files under sites/<site>/copy (page-files.ts), the pages as they were before the database.
+ *
+ * So a site can go live before the backend and before the import, and keeps today's pages. A failing API never replaces
+ * a good page: content that does not parse (page-types.ts) is skipped and the next source is used.
+ * Strings may hold live-number tokens ({{projects}}, see tokens.ts); they are filled in before the content is checked.
+ */
+import 'server-only';
+import { cookies, draftMode } from 'next/headers';
+import { cache } from 'react';
+import type { z } from 'zod';
+import { config } from '@/site';
+import { REVALIDATE_SECONDS, apiSettings, fetchContent } from './client';
+import { fileIndex, fileMeta, fileSitePage } from './page-files';
+import {
+  PageIndexSchema,
+  PageMetaMapSchema,
+  PageReplySchema,
+  PreviewPageSchema,
+  type PageIndexItem,
+  type PageMeta,
+} from './page-types';
+import { readSnapshot } from './snapshot';
+import { fillContent, fillTokens, getTokenContext, hasTokens } from './tokens';
+import type { ContentSource } from './types';
+
+export * from './page-types';
+export const PAGE_PREVIEW_COOKIE = 'mbr_preview_page';
+
+export const pagesTag = () => `pages:${config.contentKey}`;
+export const pageTag = (kind: string, target: string) => `page:${kind}:${target}`;
+export const pageMetaTag = () => `page-meta:${config.contentKey}`;
+
+export type PageIndex = { source: ContentSource; items: PageIndexItem[] };
+
+// An API that cannot be reached is not asked again for ten seconds, so a page made while it is down does not wait 5 s per call.
+const RETRY_AFTER_MS = 10_000;
+let downUntil = 0;
+
+async function ask<S extends z.ZodType>(path: string, schema: S, tags: string[]) {
+  if (Date.now() < downUntil) return { ok: false as const, status: 0, reason: 'recently_unreachable' };
+  const result = await fetchContent(path, schema, { bare: true, tags });
+  if (!result.ok && result.status === 0 && result.reason !== 'not_configured') downUntil = Date.now() + RETRY_AFTER_MS;
+  return result;
+}
+
+const key = (kind: string, target: string) => `${kind}:${target}`;
+
+// ---------- The list of pages ----------
+
+/** Every published page. Tags: pages, pages:<key>. */
+export const getPageIndex = cache(async (): Promise<PageIndex> => {
+  const result = await ask('/pages', PageIndexSchema, ['pages', pagesTag()]);
+  if (result.ok && result.data.items.length > 0) return { source: 'api', items: result.data.items };
+  const saved = readSnapshot().pages.index;
+  if (saved.length > 0) return { source: 'snapshot', items: saved };
+  return { source: 'files', items: fileIndex() };
+});
+
+export const pagesOfKind = async (kind: string) => (await getPageIndex()).items.filter((item) => item.kind === kind);
+
+// ---------- One page ----------
+
+/** Fills tokens, then checks the shape. Anything that does not fit is "not usable": null. */
+async function usable<S extends z.ZodType>(raw: unknown, schema: S): Promise<z.output<S> | null> {
+  if (raw === null || raw === undefined) return null;
+  const parsed = schema.safeParse(await fillContent(raw));
+  return parsed.success ? parsed.data : null;
+}
+
+/** A person with a preview link sees the unpublished version of the page being previewed, fetched fresh and never cached. */
+async function fromPreview<S extends z.ZodType>(kind: string, target: string, schema: S) {
+  if (!(await draftMode()).isEnabled) return null;
+  const token = (await cookies()).get(PAGE_PREVIEW_COOKIE)?.value;
+  if (!token) return null;
+  const preview = await fetchContent(`/preview-page/${encodeURIComponent(token)}`, PreviewPageSchema, { preview: true, bare: true });
+  if (!preview.ok || preview.data.kind !== kind || preview.data.target !== target) return null;
+  return usable(preview.data.content, schema);
+}
+
+type Answer = { kind: 'page'; content: unknown } | { kind: 'none' } | { kind: 'fallback' };
+
+/** The 404 body of /page: {"error":{"details":{"siteHasPages":true|false}}}. Anything else is "unknown": null. */
+function siteHasPages(body: unknown): boolean | null {
+  const flag = (body as { error?: { details?: { siteHasPages?: unknown } } } | null)?.error?.details?.siteHasPages;
+  return typeof flag === 'boolean' ? flag : null;
+}
+
+/**
+ * One page from the API, tagged page:<kind>:<target> and nothing else (publishing another page leaves this one alone).
+ * The source rule needs no list: 200 is the page; 404 with siteHasPages true means "no such page" (final); 404 with
+ * siteHasPages false, any other status, unreachable or an unreadable reply means the snapshot, then the files.
+ */
+async function fromApi(kind: string, target: string): Promise<Answer> {
+  const { url, key } = apiSettings();
+  if (!url || !key || Date.now() < downUntil) return { kind: 'fallback' };
+  try {
+    const res = await fetch(`${url}/v1/public/page?kind=${encodeURIComponent(kind)}&target=${encodeURIComponent(target)}`, {
+      headers: { 'X-Site-Key': key, Accept: 'application/json' },
+      next: { revalidate: REVALIDATE_SECONDS, tags: [pageTag(kind, target)] },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.status === 404) return siteHasPages(await res.json().catch(() => null)) === true ? { kind: 'none' } : { kind: 'fallback' };
+    if (!res.ok) return { kind: 'fallback' };
+    const parsed = PageReplySchema.safeParse(await res.json());
+    return parsed.success ? { kind: 'page', content: parsed.data.content } : { kind: 'fallback' };
+  } catch {
+    downUntil = Date.now() + RETRY_AFTER_MS;
+    return { kind: 'fallback' };
+  }
+}
+
+/**
+ * One page's content, checked with `schema`, or null when there is no such page. Makes one fetch, tagged
+ * page:<kind>:<target>, and never reads the page list. In draft mode (a preview link) the previewed page comes first.
+ */
+export async function getSitePage<S extends z.ZodType>(kind: string, target: string, schema: S): Promise<z.output<S> | null> {
+  const previewed = await fromPreview(kind, target, schema);
+  if (previewed) return previewed;
+
+  const live = await fromApi(kind, target);
+  if (live.kind === 'none') return null;
+  if (live.kind === 'page') {
+    const value = await usable(live.content, schema);
+    if (value) return value;
+  }
+  const saved = await usable(readSnapshot().pages.items[key(kind, target)]?.content, schema);
+  if (saved) return saved;
+  return usable(fileSitePage(kind, target), schema);
+}
+
+// ---------- Titles and descriptions of fixed pages ----------
+
+/**
+ * Every page-meta row, by path. One map, tagged page-meta:<key> and nothing else, so publishing a landing page or project
+ * copy does not make every other page's title stale. The API is used when it has page titles; no titles (or no pages route
+ * yet, or unreachable) means the snapshot's, then the files' (the same rule as for pages: an empty API is not an authority).
+ */
+const metaMap = cache(async (): Promise<Record<string, PageMeta>> => {
+  const result = await ask('/page-meta', PageMetaMapSchema, [pageMetaTag()]);
+  if (result.ok && Object.keys(result.data.items).length > 0) return result.data.items;
+  const saved = readSnapshot().pages.meta;
+  return Object.keys(saved).length > 0 ? saved : fileMeta();
+});
+
+/** The title and description the desk set for this path, or null (the page then uses its own wording). */
+export async function getPageMeta(path: string): Promise<PageMeta | null> {
+  const hit = (await metaMap())[path];
+  if (!hit) return null;
+  if (!hasTokens(hit)) return hit;
+  const ctx = await getTokenContext();
+  return { ...hit, title: fillTokens(hit.title, ctx), description: fillTokens(hit.description, ctx) };
+}

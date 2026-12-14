@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { clip, pageMetadata } from '@/lib/seo';
+import { clip } from '@/lib/seo';
+import { pageMetadataFor } from '@/lib/content/page-metadata';
 import { BEDROOMS, TypePage, projectsOfType, typeSummary } from '@/components/pages/TypePage';
 
 export const dynamicParams = false;
@@ -17,7 +18,7 @@ export async function generateMetadata({ params }: { params: Promise<{ bedrooms:
   const b = BEDROOMS.find((x) => x.slug === bedrooms);
   if (!b) return {};
   const title = b.label.charAt(0).toUpperCase() + b.label.slice(1);
-  return pageMetadata({ title: `Off-Plan ${title} in the UAE`, description: clip(typeSummary(b.label, await projectsOfType('apartment', b.match))), path: `/apartments/${b.slug}` });
+  return pageMetadataFor({ title: `Off-Plan ${title} in the UAE`, description: clip(typeSummary(b.label, await projectsOfType('apartment', b.match))), path: `/apartments/${b.slug}` });
 }
 
 export default async function Page({ params }: { params: Promise<{ bedrooms: string }> }) {

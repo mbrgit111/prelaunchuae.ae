@@ -1,6 +1,6 @@
 import { copy } from '@/site';
 import { marketFaqsFor } from '@/data/faq';
-import { pageMetadata } from '@/lib/seo';
+import { pageMetadataFor } from '@/lib/content/page-metadata';
 import { RegisterBand } from '@/components/sections/MoreSections';
 import { Disclaimer } from '@/components/ui/Disclaimer';
 import { Faq } from '@/components/ui/Faq';
@@ -9,7 +9,7 @@ import { PageHero } from '@/components/ui/PageHero';
 import { Section } from '@/components/ui/Section';
 
 const g = copy.pages.goldenVisa;
-export const metadata = pageMetadata({ ...copy.seo.goldenVisa, absoluteTitle: true, path: '/golden-visa' });
+export const generateMetadata = () => pageMetadataFor({ ...copy.seo.goldenVisa, absoluteTitle: true, path: '/golden-visa' });
 
 export default async function GoldenVisaPage() {
   const gv = (await marketFaqsFor()).filter((f) => /golden visa/i.test(f.q));

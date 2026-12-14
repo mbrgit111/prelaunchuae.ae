@@ -1,7 +1,7 @@
 import { config, copy, imagery } from '@/site';
 import { getProject } from '@/data';
 import { siteStats } from '@/data/insights';
-import { pageMetadata } from '@/lib/seo';
+import { pageMetadataFor } from '@/lib/content/page-metadata';
 import { RegisterBand } from '@/components/sections/MoreSections';
 import { PageHero } from '@/components/ui/PageHero';
 import { HeroFigures } from '@/components/pages/HeroFigures';
@@ -10,7 +10,7 @@ import { LicenceList, licenceItems } from '@/components/ui/Licence';
 import { showPlaceholders } from '@/lib/contact';
 
 const a = copy.pages.about;
-export const metadata = pageMetadata({ title: a.metaTitle, description: a.lede, path: '/about' });
+export const generateMetadata = () => pageMetadataFor({ title: a.metaTitle, description: a.lede, path: '/about' });
 
 export default async function AboutPage() {
   const s = await siteStats();

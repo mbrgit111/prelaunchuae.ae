@@ -3,6 +3,7 @@
  * so a changed or broken reply is treated as "API unavailable" instead of breaking a page.
  */
 import { z } from 'zod';
+import { EMPTY_PAGES_SNAPSHOT, PagesSnapshotSchema } from './page-types';
 
 export const MediaSchema = z.object({
   url: z.string(),
@@ -116,5 +117,7 @@ export const SnapshotSchema = z.object({
   authors: z.record(z.string(), AuthorSchema).default({}),
   redirects: z.array(RedirectListSchema.shape.items.element).default([]),
   sitemap: z.array(SitemapListSchema.shape.items.element).default([]),
+  /** SEO pages (landing, project copy, page titles): see pages.ts. */
+  pages: PagesSnapshotSchema.default(EMPTY_PAGES_SNAPSHOT),
 });
 export type Snapshot = z.infer<typeof SnapshotSchema>;

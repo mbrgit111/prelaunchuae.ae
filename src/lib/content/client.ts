@@ -20,7 +20,8 @@ export { apiSettings };
 export const listTag = () => `posts:${config.contentKey}`;
 export const postTag = (slug: string) => `post:${slug}`;
 
-export type FetchOptions = { tags?: string[]; preview?: boolean };
+/** `bare`: tag the fetch with `tags` only (SEO pages), not with the blog and news tags. */
+export type FetchOptions = { tags?: string[]; preview?: boolean; bare?: boolean };
 
 /**
  * One GET against /v1/public<path>. Never throws: a missing post is { status: 404 }, anything else that goes wrong
@@ -34,7 +35,7 @@ export async function fetchContent<S extends z.ZodType>(path: string, schema: S,
       headers: { 'X-Site-Key': key, Accept: 'application/json' },
       ...(options.preview
         ? { cache: 'no-store' as const }
-        : { next: { revalidate: REVALIDATE_SECONDS, tags: ['posts', listTag(), ...(options.tags ?? [])] } }),
+        : { next: { revalidate: REVALIDATE_SECONDS, tags: options.bare ? (options.tags ?? []) : ['posts', listTag(), ...(options.tags ?? [])] } }),
       signal: AbortSignal.timeout(5000),
     });
     if (res.status === 404) return { ok: false, status: 404, reason: 'not_found' };

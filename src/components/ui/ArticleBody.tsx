@@ -58,6 +58,8 @@ export function ArticleBody({ blocks }: { blocks: PostBlock[] }) {
         switch (block.type) {
           case 'h2':
             return <h2 key={i} className="text-h2 pt-6"><RichText text={block.text} /></h2>;
+          case 'h3':
+            return <h3 key={i} className="text-h3 pt-4"><RichText text={block.text} /></h3>;
           case 'ul':
           case 'ol': {
             const List = block.type;

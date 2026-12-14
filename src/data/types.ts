@@ -110,7 +110,7 @@ export interface Developer {
   projectSlugs: string[];
 }
 
-export interface PostHeading { type: 'h2'; text: string }
+export interface PostHeading { type: 'h2' | 'h3'; text: string }
 export interface PostList { type: 'ul' | 'ol'; items: string[] }
 export interface PostTable { type: 'table'; caption?: string; headers: string[]; rows: string[][] }
 export interface PostFaq { type: 'faq'; items: { q: string; a: string }[] }
@@ -141,4 +141,22 @@ export interface SiteData {
   developers: Developer[];
   posts: Post[];
   issues: DataIssue[];
+}
+
+/** A landing page written in the desk (own address, own SEO). Sections are read top to bottom; a section's `cta` adds a button to the enquiry form after it. */
+export interface LandingGuide {
+  /** Address without the slash, e.g. "off-plan-under-1-million". */
+  slug: string;
+  seo: { title: string; description: string; absoluteTitle?: boolean };
+  /** Last breadcrumb. */
+  crumb: string;
+  label: string;
+  h1: string;
+  lede: string;
+  /** Small line above the body (last updated, how prices were checked). */
+  updated: string;
+  sections: { blocks: PostBlock[]; cta?: string }[];
+  /** Show the phone and email line under the first section. */
+  contactLine?: boolean;
+  disclaimer: string;
 }

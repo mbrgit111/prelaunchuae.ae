@@ -1,6 +1,6 @@
 import { compliance, config, contact, copy } from '@/site';
 import { mailHref, showPlaceholders, telHref } from '@/lib/contact';
-import { pageMetadata } from '@/lib/seo';
+import { pageMetadataFor } from '@/lib/content/page-metadata';
 import { EnquiryForm } from '@/components/forms/EnquiryForm';
 import { Icon, type IconName } from '@/components/ui/Icon';
 import { PageHero } from '@/components/ui/PageHero';
@@ -8,7 +8,7 @@ import { Ph } from '@/components/ui/Placeholder';
 import { LicenceList } from '@/components/ui/Licence';
 
 const c = copy.pages.contact;
-export const metadata = pageMetadata({ title: c.metaTitle, description: c.lede, path: '/contact' });
+export const generateMetadata = () => pageMetadataFor({ title: c.metaTitle, description: c.lede, path: '/contact' });
 
 function Row({ icon, label, value, href, ph }: { icon: IconName; label: string; value: string | null; href?: string | null; ph: string }) {
   if (!value && !showPlaceholders) return null;

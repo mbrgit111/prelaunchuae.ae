@@ -5,6 +5,7 @@ import { getDevelopers, getProjects } from '@/data';
 import { getAreas } from '@/data/areas';
 import { pageCount, pagePath } from '@/components/pages/ProjectsListing';
 import type { Category, PostCardView } from '@/lib/content';
+import { pagesOfKind } from '@/lib/content/pages';
 import { BEDROOMS, TYPES, projectsOfType } from '@/components/pages/TypePage';
 
 export interface RouteEntry { path: string; name: string; group: string; lastModified?: string; priority: number }
@@ -13,6 +14,7 @@ export interface RouteEntry { path: string; name: string; group: string; lastMod
 export async function allRoutes(posts: PostCardView[] = [], categories: Pick<Category, 'name' | 'slug' | 'count'>[] = []): Promise<RouteEntry[]> {
   const projects = await getProjects();
   const developers = await getDevelopers();
+  const landing = await pagesOfKind('landing');
   const fetched = projects.reduce((m, p) => (p.updatedAt > m ? p.updatedAt : m), '');
   const typeRoutes: RouteEntry[] = [];
   for (const [kind, meta] of Object.entries(TYPES)) {
@@ -32,6 +34,8 @@ export async function allRoutes(posts: PostCardView[] = [], categories: Pick<Cat
     { path: `/${config.community.slug}`, name: 'All areas', group: 'Main', lastModified: fetched, priority: 0.9 },
     { path: '/developers', name: 'Developers', group: 'Main', priority: 0.8 },
     { path: '/why-dubai', name: 'Why Dubai', group: 'Main', priority: 0.7 },
+    // Landing pages from the desk: the page's own address and name, dated from its last publish.
+    ...landing.map((page) => ({ path: page.path, name: page.name || page.title, group: 'Guides', priority: 0.8, ...(page.updatedAt ? { lastModified: page.updatedAt } : {}) })),
     { path: '/golden-visa', name: 'Golden Visa guide', group: 'Guides', priority: 0.6 },
     { path: '/faq', name: 'FAQ', group: 'Guides', priority: 0.6 },
     { path: '/about', name: 'About', group: 'Company', priority: 0.5 },

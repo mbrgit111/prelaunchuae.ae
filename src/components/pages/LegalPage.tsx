@@ -1,5 +1,5 @@
 import { config, contact, copy } from '@/site';
-import { pageMetadata } from '@/lib/seo';
+import { pageMetadataFor } from '@/lib/content/page-metadata';
 import { Flag } from '@/components/ui/Flag';
 import { PageHero } from '@/components/ui/PageHero';
 import { RegisterBand } from '@/components/sections/MoreSections';
@@ -9,7 +9,7 @@ const page = (slug: Slug) => copy.legalPages(config.operatedBy, contact.email).f
 
 export const legalMetadata = (slug: Slug) => {
   const p = page(slug);
-  return pageMetadata({ title: p.title, description: p.metaDescription, path: `/${slug}` });
+  return pageMetadataFor({ title: p.title, description: p.metaDescription, path: `/${slug}` });
 };
 
 /** Legal drafts (reviewed by MBR's legal adviser before launch). Contact details come from contact.ts. */

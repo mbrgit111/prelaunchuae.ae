@@ -1,13 +1,13 @@
 import { copy } from '@/site';
 import { marketFaqsFor } from '@/data/faq';
-import { pageMetadata } from '@/lib/seo';
+import { pageMetadataFor } from '@/lib/content/page-metadata';
 import { RegisterBand } from '@/components/sections/MoreSections';
 import { Faq } from '@/components/ui/Faq';
 import { PageHero } from '@/components/ui/PageHero';
 import { Section } from '@/components/ui/Section';
 
 const f = copy.pages.faq;
-export const metadata = pageMetadata({ title: f.metaTitle, description: 'Answers on buying new launches in Dubai and the UAE: how many projects and areas, which developers, prices, payment plans, completion dates, fees and the Golden Visa.', path: '/faq' });
+export const generateMetadata = () => pageMetadataFor({ title: f.metaTitle, description: 'Answers on buying new launches in Dubai and the UAE: how many projects and areas, which developers, prices, payment plans, completion dates, fees and the Golden Visa.', path: '/faq' });
 
 export default async function FaqPage() {
   return (
