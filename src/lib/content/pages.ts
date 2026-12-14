@@ -41,15 +41,26 @@ export const pageMetaTag = () => `page-meta:${config.contentKey}`;
 
 export type PageIndex = { source: ContentSource; items: PageIndexItem[] };
 
-// An API that cannot be reached is not asked again for ten seconds, so a page made while it is down does not wait 5 s per call.
+// Two modes. During `next build` a backend outage must never fail the build: pages fall back to the snapshot and the copy files,
+// and an API that cannot be reached is not asked again for ten seconds. On the live site (production runtime) nothing is
+// skipped and nothing degrades: an API that cannot be reached, times out, answers 5xx or sends an unreadable body THROWS,
+// so Next.js keeps the page it already has (ISR) instead of caching a thinner one for a day. (A first visit to a page that
+// was never made, during an outage, gets an error page: there is nothing good to keep.)
+const building = () => process.env.NEXT_PHASE === 'phase-production-build';
+const liveRuntime = () => process.env.NODE_ENV === 'production' && !building();
 const RETRY_AFTER_MS = 10_000;
 let downUntil = 0;
 
+const unavailable = (reason: string) => new Error(`pages_api_${reason}`);
+
 async function ask<S extends z.ZodType>(path: string, schema: S, tags: string[]) {
   if (!pagesFromApi()) return { ok: false as const, status: 0, reason: 'not_configured' };
-  if (Date.now() < downUntil) return { ok: false as const, status: 0, reason: 'recently_unreachable' };
+  if (building() && Date.now() < downUntil) return { ok: false as const, status: 0, reason: 'recently_unreachable' };
   const result = await fetchContent(path, schema, { bare: true, tags });
-  if (!result.ok && result.status === 0 && result.reason !== 'not_configured') downUntil = Date.now() + RETRY_AFTER_MS;
+  if (!result.ok && result.status === 0 && result.reason !== 'not_configured') {
+    if (liveRuntime()) throw unavailable(result.reason);
+    if (building()) downUntil = Date.now() + RETRY_AFTER_MS;
+  }
   return result;
 }
 
@@ -105,44 +116,63 @@ function siteHasPages(body: unknown): boolean | null {
 /**
  * One page from the API, tagged page:<kind>:<target> and nothing else (publishing another page leaves this one alone).
  * The source rule needs no list: 200 is the page; 404 with siteHasPages true means "no such page" (final); 404 with
- * siteHasPages false, any other status, unreachable or an unreadable reply means the snapshot, then the files.
+ * siteHasPages false means the snapshot, then the files. On the live site anything else (unreachable, slow, 5xx, an
+ * unreadable reply) throws so the cached page stays; elsewhere it means the snapshot, then the files.
  */
 async function fromApi(kind: string, target: string): Promise<Answer> {
   const { url, key } = apiSettings();
-  if (!url || !key || !pagesFromApi() || Date.now() < downUntil) return { kind: 'fallback' };
+  if (!url || !key || !pagesFromApi()) return { kind: 'fallback' };
+  const fail = (reason: string): Answer => {
+    if (liveRuntime()) throw unavailable(reason);
+    return { kind: 'fallback' };
+  };
+  let res: Response;
   try {
-    const res = await fetch(`${url}/v1/public/page?kind=${encodeURIComponent(kind)}&target=${encodeURIComponent(target)}`, {
+    res = await fetch(`${url}/v1/public/page?kind=${encodeURIComponent(kind)}&target=${encodeURIComponent(target)}`, {
       headers: { 'X-Site-Key': key, Accept: 'application/json' },
       next: { revalidate: REVALIDATE_SECONDS, tags: [pageTag(kind, target)] },
       signal: AbortSignal.timeout(5000),
     });
-    if (res.status === 404) return siteHasPages(await res.json().catch(() => null)) === true ? { kind: 'none' } : { kind: 'fallback' };
-    if (!res.ok) return { kind: 'fallback' };
-    const parsed = PageReplySchema.safeParse(await res.json());
-    return parsed.success ? { kind: 'page', content: parsed.data.content } : { kind: 'fallback' };
   } catch {
-    downUntil = Date.now() + RETRY_AFTER_MS;
-    return { kind: 'fallback' };
+    return fail('unreachable');
   }
+  if (res.status === 404) return siteHasPages(await res.json().catch(() => null)) === true ? { kind: 'none' } : { kind: 'fallback' };
+  if (!res.ok) return fail(`http_${res.status}`);
+  const parsed = PageReplySchema.safeParse(await res.json().catch(() => null));
+  return parsed.success ? { kind: 'page', content: parsed.data.content } : fail('unexpected_shape');
 }
 
 /**
- * One page's content, checked with `schema`, or null when there is no such page. Makes one fetch, tagged
- * page:<kind>:<target>, and never reads the page list. In draft mode (a preview link) the previewed page comes first.
+ * The saved copy: the snapshot, then the files. During a build this is the only source (the prebuild step has just saved
+ * the snapshot, so a build makes no per-page API calls). A non-empty snapshot list is the API's answer at that time: a page
+ * missing from it is "no page", exactly as a 404 with siteHasPages true is at runtime.
+ */
+async function fromSaved<S extends z.ZodType>(kind: string, target: string, schema: S): Promise<z.output<S> | null> {
+  const saved = readSnapshot().pages;
+  const inSnapshot = await usable(saved.items[key(kind, target)]?.content, schema);
+  if (inSnapshot) return inSnapshot;
+  if (building() && saved.index.length > 0 && !saved.index.some((item) => item.kind === kind && item.target === target)) return null;
+  return usable(fileSitePage(kind, target), schema);
+}
+
+/**
+ * One page's content, checked with `schema`, or null when there is no such page. At runtime: one fetch, tagged
+ * page:<kind>:<target>, never the page list. During a build: the snapshot and the files only. In draft mode (a preview
+ * link) the previewed page comes first.
  */
 export async function getSitePage<S extends z.ZodType>(kind: string, target: string, schema: S): Promise<z.output<S> | null> {
   const previewed = await fromPreview(kind, target, schema);
   if (previewed) return previewed;
 
-  const live = await fromApi(kind, target);
-  if (live.kind === 'none') return null;
-  if (live.kind === 'page') {
-    const value = await usable(live.content, schema);
-    if (value) return value;
+  if (!building()) {
+    const live = await fromApi(kind, target);
+    if (live.kind === 'none') return null;
+    if (live.kind === 'page') {
+      const value = await usable(live.content, schema);
+      if (value) return value;
+    }
   }
-  const saved = await usable(readSnapshot().pages.items[key(kind, target)]?.content, schema);
-  if (saved) return saved;
-  return usable(fileSitePage(kind, target), schema);
+  return fromSaved(kind, target, schema);
 }
 
 // ---------- Titles and descriptions of fixed pages ----------

@@ -2,7 +2,7 @@ import { cookies, draftMode } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { fetchContent } from '@/lib/content/client';
 import { PREVIEW_COOKIE } from '@/lib/content';
-import { startPagePreview } from '@/lib/content/page-preview';
+import { safeSitePath, startPagePreview } from '@/lib/content/page-preview';
 import { PostDetailSchema } from '@/lib/content/types';
 
 const noStore = { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' };
@@ -37,6 +37,6 @@ export async function GET(request: Request) {
     maxAge: PREVIEW_SECONDS,
   });
   // The address comes from the API payload for this post, never from the request.
-  const path = result.data.path.startsWith('/') && !result.data.path.startsWith('//') ? result.data.path : '/';
+  const path = safeSitePath(result.data.path);
   return NextResponse.redirect(new URL(path, request.url), { status: 307, headers: noStore });
 }

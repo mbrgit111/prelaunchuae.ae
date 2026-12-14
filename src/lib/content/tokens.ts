@@ -57,10 +57,11 @@ const number = (n: number) => n.toLocaleString('en-US');
 function resolve(name: string, slug: string | undefined, field: string | undefined, ctx: TokenContext): string {
   if (slug === undefined) {
     if (name === 'year') return String(ctx.year);
-    return name in ctx.counts ? number(ctx.counts[name as keyof TokenContext['counts']]) : '';
+    return Object.hasOwn(ctx.counts, name) ? number(ctx.counts[name as keyof TokenContext['counts']]) : '';
   }
   const table = name === 'area' ? ctx.areas : name === 'developer' ? ctx.developers : name === 'project' ? ctx.projects : undefined;
-  const found = table?.[slug];
+  // Own keys only: {{constructor}} or {{area:constructor.projects}} must not reach Object.prototype.
+  const found = table && Object.hasOwn(table, slug) ? table[slug] : undefined;
   if (!found) return '';
   if (field === 'projects') return found.projects === undefined ? '' : number(found.projects);
   if (field === 'priceFrom') return found.priceFrom ? aed(found.priceFrom) : '';

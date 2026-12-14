@@ -1,0 +1,168 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PagesSnapshotSchema } from '../src/lib/content/page-types';
+import { SnapshotSchema } from '../src/lib/content/types';
+
+// Outage rules for SEO pages: on the live site an API that cannot be used must THROW (ISR keeps the cached page); during
+// `next build` it must fall back to the snapshot and the files; a build must not ask the API for single pages at all.
+vi.setConfig({ testTimeout: 30_000 });
+
+let snapshot = SnapshotSchema.parse({ generatedAt: null });
+let draft = false;
+vi.mock('next/headers', () => ({ draftMode: async () => ({ isEnabled: draft }), cookies: async () => ({ get: () => undefined }) }));
+vi.mock('../src/lib/content/snapshot', () => ({ readSnapshot: () => snapshot, snapshotHasContent: () => false }));
+
+const env = process.env as Record<string, string | undefined>;
+const calls: string[] = [];
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const NOT_FOUND = (siteHasPages: boolean) => ({ error: { code: 'not_found', message: 'x', details: { code: 'not_found', siteHasPages } } });
+
+const live = () => { env.NODE_ENV = 'production'; delete env.NEXT_PHASE; };
+const building = () => { env.NODE_ENV = 'production'; env.NEXT_PHASE = 'phase-production-build'; };
+const api = (handler: (url: URL) => Response | Promise<Response>) =>
+  vi.stubGlobal('fetch', async (input: string) => { const url = new URL(input); calls.push(`${url.pathname}${url.search}`); return handler(url); });
+const down = () => vi.stubGlobal('fetch', async (input: string) => { calls.push(String(input)); throw new Error('connection refused'); });
+
+// The page every test reads: the site's own file copy of a landing page, else a project page (whatever the site has).
+const load = async () => {
+  const files = await import('../src/lib/content/page-files');
+  const pages = await import('../src/lib/content/pages');
+  const index = files.fileIndex();
+  const landing = index.find((item) => item.kind === 'landing') ?? index.find((item) => item.kind === 'project')!;
+  const schema = landing.kind === 'landing' ? pages.LandingContentSchema : pages.ProjectEditorialSchema;
+  /** Changes one visible string so the source of a page can be told apart. */
+  const mark = (content: unknown, text: string) => {
+    const c = JSON.parse(JSON.stringify(content)) as Record<string, unknown>;
+    if (landing.kind === 'landing') c.h1 = text;
+    else (c.intro as string[])[0] = text;
+    return c;
+  };
+  const shown = (content: unknown) => (landing.kind === 'landing' ? (content as { h1: string }).h1 : (content as { intro: string[] }).intro[0]);
+  return { files, landing, schema, mark, shown, ...pages, ...(await import('../src/lib/content/site-pages')) };
+};
+
+beforeEach(() => {
+  vi.resetModules();
+  calls.length = 0;
+  env.CONTENT_API_URL = 'https://api.example.com';
+  env.CONTENT_SITE_KEY = 'pk_x';
+  snapshot = SnapshotSchema.parse({ generatedAt: null });
+  draft = false;
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe('on the live site an unusable API throws, so the cached page stays', () => {
+  it('unreachable, 5xx and an unreadable 200 throw for a page, the list and the titles', async () => {
+    live();
+    for (const stub of [down, () => api(() => json({ error: 'boom' }, 503)), () => api(() => new Response('<html>not json</html>', { status: 200 }))]) {
+      stub();
+      vi.resetModules();
+      const m = await load();
+      await expect(m.getSitePage(m.landing.kind, m.landing.target, m.schema)).rejects.toThrow(/pages_api_/);
+      await expect(m.getPageIndex()).rejects.toThrow(/pages_api_/);
+      await expect(m.getPageMeta('/')).rejects.toThrow(/pages_api_/);
+    }
+  });
+
+  it('is never short-circuited: a good answer right after a failure is used', async () => {
+    live();
+    let failing = true;
+    const { landing, files } = await load();
+    const content = files.fileSitePage(landing.kind, landing.target);
+    api(() => (failing ? json({ error: 'x' }, 500) : json({ kind: landing.kind, target: landing.target, path: landing.path, content })));
+    const m = await load();
+    await expect(m.getSitePage(m.landing.kind, m.landing.target, m.schema)).rejects.toThrow();
+    failing = false;
+    expect(m.shown(await m.getSitePage(landing.kind, landing.target, m.schema))).toBe(m.shown(content));
+  });
+
+  it('a 404 still means: siteHasPages true = no page, false = the saved copy and the files', async () => {
+    live();
+    const { landing } = await load();
+    api(() => json(NOT_FOUND(true), 404));
+    let m = await load();
+    expect(await m.getSitePage(landing.kind, landing.target, m.schema)).toBeNull();
+    vi.resetModules();
+    api(() => json(NOT_FOUND(false), 404));
+    m = await load();
+    expect(await m.getSitePage(landing.kind, landing.target, m.schema)).toBeTruthy();
+  });
+});
+
+describe('during the build a backend outage falls back and single pages never use the API', () => {
+  it('falls back to the files for the list, the titles and a page when the API is down', async () => {
+    building();
+    down();
+    const { getPageIndex, getPageMeta, getSitePage, schema, landing } = await load();
+    expect((await getPageIndex()).source).toBe('files');
+    expect(await getPageMeta('/no-such-page')).toBeNull();
+    expect(await getSitePage(landing.kind, landing.target, schema)).toBeTruthy();
+  });
+
+  it('reads single pages from the snapshot and the files, never from the API', async () => {
+    building();
+    const { landing, files, mark } = await load();
+    const content = mark(files.fileSitePage(landing.kind, landing.target), 'From the snapshot');
+    snapshot = SnapshotSchema.parse({
+      pages: PagesSnapshotSchema.parse({ index: [landing], items: { [`${landing.kind}:${landing.target}`]: { kind: landing.kind, target: landing.target, path: landing.path, content } } }),
+      generatedAt: null,
+    });
+    api(() => json({ error: 'should not be asked' }, 500));
+    vi.resetModules();
+    const m = await load();
+    expect(m.shown(await m.getSitePage(landing.kind, landing.target, m.schema))).toBe('From the snapshot');
+    expect(await m.getSitePage(landing.kind, 'a-page-the-snapshot-list-does-not-have', m.schema)).toBeNull();
+    expect(calls.filter((c) => c.startsWith('/v1/public/page?'))).toEqual([]);
+  });
+
+  it('uses the files when there is no snapshot, with no per-page API call', async () => {
+    building();
+    api(() => json({ items: [] }));
+    const { getSitePage, schema, landing } = await load();
+    expect(await getSitePage(landing.kind, landing.target, schema)).toBeTruthy();
+    expect(calls.filter((c) => c.startsWith('/v1/public/page?'))).toEqual([]);
+  });
+});
+
+describe('an unknown landing address is a 404 without a per-slug API call, from every list source', () => {
+  it('files list', async () => {
+    live();
+    api((url) => (url.pathname === '/v1/public/pages' ? json({ items: [] }) : json(NOT_FOUND(false), 404)));
+    const { getLanding } = await load();
+    expect(await getLanding('no-such-page')).toBeNull();
+    expect(calls.filter((c) => c.startsWith('/v1/public/page?'))).toEqual([]);
+  });
+
+  it('snapshot list', async () => {
+    live();
+    const entry = { kind: 'landing', target: 'a-saved-landing', path: '/a-saved-landing', name: 'x', title: 'x' };
+    snapshot = SnapshotSchema.parse({ generatedAt: null, pages: PagesSnapshotSchema.parse({ index: [entry] }) });
+    api((url) => (url.pathname === '/v1/public/pages' ? json({ items: [] }) : json(NOT_FOUND(false), 404)));
+    vi.resetModules();
+    const { getLanding } = await load();
+    expect(await getLanding('no-such-page')).toBeNull();
+    expect(calls.filter((c) => c.startsWith('/v1/public/page?'))).toEqual([]);
+  });
+
+  it('a draft preview skips the check', async () => {
+    live();
+    draft = true;
+    api((url) => (url.pathname === '/v1/public/pages' ? json({ items: [] }) : json(NOT_FOUND(false), 404)));
+    const { getLanding } = await load();
+    await getLanding('draft-only');
+    expect(calls).not.toContain('/v1/public/pages'); // the list is not read in preview
+  });
+});
+
+describe('preview redirect and tokens', () => {
+  it('keeps only single-slash site paths', async () => {
+    const { safeSitePath } = await import('../src/lib/content/page-preview');
+    expect(safeSitePath('/projects/x?a=1')).toBe('/projects/x?a=1');
+    for (const bad of ['//evil.com', '/\\evil.com', '\\evil.com', 'https://evil.com', '/a\\b', '/a b', 'javascript:1', '']) expect(safeSitePath(bad), bad).toBe('/');
+  });
+
+  it('{{constructor}} and other inherited names print nothing', async () => {
+    const { buildTokenContext, fillTokens } = await import('../src/lib/content/tokens');
+    const ctx = buildTokenContext([], [], 2027);
+    expect(fillTokens('[{{constructor}}][{{area:constructor.projects}}][{{developer:constructor.priceFrom}}][{{project:constructor.priceFrom}}][{{year}}]', ctx)).toBe('[][][][][2027]');
+  });
+});

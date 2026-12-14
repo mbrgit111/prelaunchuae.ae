@@ -9,11 +9,10 @@ export type { LandingContent, ProjectEditorialContent } from './page-types';
 /** A landing page by its address (no slash), or null when the address is not a published landing page. */
 export const getLanding = cache(async (slug: string) => {
   if (!isSlug(slug)) return null;
-  // The one route with open-ended addresses: an address the API list does not know is a 404 without asking about it.
-  // (The list only changes when a page is first published, unpublished or renamed, so this is a rare refresh.)
-  // A previewed draft is not in the list yet, so a preview skips this check.
+  // The one route with open-ended addresses: an address the list does not know (API, snapshot or files) is a 404 without
+  // asking about it. A previewed draft is not in the list yet, so a preview skips this check.
   const index = (await draftMode()).isEnabled ? null : await getPageIndex();
-  if (index && index.source === 'api' && !index.items.some((item) => item.kind === 'landing' && item.target === slug)) return null;
+  if (index && !index.items.some((item) => item.kind === 'landing' && item.target === slug)) return null;
   const content = await getSitePage('landing', slug, LandingContentSchema);
   return content ? { ...content, slug } : null;
 });
