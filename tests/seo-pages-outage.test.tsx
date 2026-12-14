@@ -18,6 +18,16 @@ vi.mock('../src/lib/content/page-files', () => ({
   fileMeta: () => ({}),
 }));
 vi.mock('../src/lib/content/snapshot', () => ({ readSnapshot: () => snapshot, snapshotHasContent: () => false }));
+/** The tags each cached call gave the page being made (pages.ts tagWhileBuilding); `cacheMissing` acts like a call outside Next.js. */
+const tagged: string[][] = [];
+let cacheMissing = false;
+vi.mock('next/cache', () => ({
+  unstable_cache: (fn: () => Promise<unknown>, _key: string[], options?: { tags?: string[] }) => async () => {
+    if (cacheMissing) throw new Error('Invariant: incrementalCache missing in unstable_cache');
+    tagged.push(options?.tags ?? []);
+    return fn();
+  },
+}));
 
 const env = process.env as Record<string, string | undefined>;
 const calls: string[] = [];
@@ -51,6 +61,8 @@ beforeEach(() => {
   vi.resetModules();
   calls.length = 0;
   kept.length = 0;
+  tagged.length = 0;
+  cacheMissing = false;
   env.CONTENT_API_URL = 'https://api.example.com';
   env.CONTENT_SITE_KEY = 'pk_x';
   snapshot = SnapshotSchema.parse({ generatedAt: null });
@@ -187,6 +199,49 @@ describe('during the build a backend outage falls back and single pages never us
     const { getSitePage, schema, landing } = await load();
     expect(await getSitePage(landing.kind, landing.target, schema)).toBeTruthy();
     expect(calls.filter((c) => c.startsWith('/v1/public/page?'))).toEqual([]);
+  });
+});
+
+describe('a page made during the build carries the same tags as one made on the live site', () => {
+  it('a single page read from the saved copy is tagged page:<kind>:<target>, with no API call', async () => {
+    building();
+    api(() => json({ error: 'should not be asked' }, 500));
+    const { getSitePage, schema, landing, pageTag } = await load();
+    expect(await getSitePage(landing.kind, landing.target, schema)).toBeTruthy();
+    expect(tagged).toContainEqual([pageTag(landing.kind, landing.target)]);
+    expect(calls.filter((c) => c.startsWith('/v1/public/page?'))).toEqual([]);
+  });
+
+  it('a page that does not exist is tagged too, so publishing it later replaces the 404', async () => {
+    building();
+    api(() => json({ items: [] }));
+    const { getSitePage, schema, pageTag } = await load();
+    expect(await getSitePage('landing', 'not-published-yet', schema)).toBeNull();
+    expect(tagged).toContainEqual([pageTag('landing', 'not-published-yet')]);
+  });
+
+  it('while the API is skipped after a failure, the list and the titles still get their tags', async () => {
+    building();
+    down();
+    const { getPageIndex, getPageMeta, pageMetaTag } = await load();
+    await getPageIndex(); // fails: the API is skipped for the next ten seconds
+    await getPageMeta('/');
+    expect(tagged).toContainEqual([pageMetaTag()]);
+  });
+
+  it('the live site tags pages through the fetch itself, not the cached call', async () => {
+    live();
+    const { getSitePage, schema, landing } = await load();
+    api(() => json({ kind: landing.kind, target: landing.target, path: landing.path, content: FILE_PAGE }));
+    expect(await getSitePage(landing.kind, landing.target, schema)).toBeTruthy();
+    expect(tagged).toEqual([]);
+  });
+
+  it('a missing cache (a script, a test) never breaks a page', async () => {
+    building();
+    cacheMissing = true;
+    const { getSitePage, schema, landing } = await load();
+    expect(await getSitePage(landing.kind, landing.target, schema)).toBeTruthy();
   });
 });
 

@@ -13,6 +13,7 @@
  * Strings may hold live-number tokens ({{projects}}, see tokens.ts); they are filled in before the content is checked.
  */
 import 'server-only';
+import { unstable_cache } from 'next/cache';
 import { cookies, draftMode } from 'next/headers';
 import { cache } from 'react';
 import type { z } from 'zod';
@@ -54,9 +55,26 @@ const RETRY_AFTER_MS = 10_000;
 let downUntil = 0;
 
 
+/**
+ * Gives the page being built the tags a live fetch would give it, with no network call. A build reads single pages from the
+ * saved copy (and skips the API for ten seconds after it failed), so without this a page made during a deploy would carry
+ * none of its tags, and a publish in the desk would not replace it until its daily refresh. Next.js adds the tags of a cached
+ * call to the page being made before it looks in the cache; the cached value (true) is never used.
+ */
+async function tagWhileBuilding(tags: string[]): Promise<void> {
+  try {
+    await unstable_cache(async () => true, ['seo-pages-tags', ...tags], { tags })();
+  } catch {
+    // Outside a Next.js render (a script, a test) there is no page to tag; the content is the same either way.
+  }
+}
+
 async function ask<S extends z.ZodType>(path: string, schema: S, tags: string[]) {
   if (!pagesFromApi()) return { ok: false as const, status: 0, reason: 'not_configured' };
-  if (building() && Date.now() < downUntil) return { ok: false as const, status: 0, reason: 'recently_unreachable' };
+  if (building() && Date.now() < downUntil) {
+    await tagWhileBuilding(tags);
+    return { ok: false as const, status: 0, reason: 'recently_unreachable' };
+  }
   const result = await fetchContent(path, schema, { bare: true, tags });
   if (!result.ok && result.reason !== 'not_configured') {
     // A 404 here is the host's own page (the routes exist), e.g. while the backend redeploys: a failure like the others.
@@ -168,14 +186,17 @@ async function fromSaved<S extends z.ZodType>(kind: string, target: string, sche
 
 /**
  * One page's content, checked with `schema`, or null when there is no such page. At runtime: one fetch, tagged
- * page:<kind>:<target>, never the page list. During a build: the snapshot and the files only. In draft mode (a preview
- * link) the previewed page comes first.
+ * page:<kind>:<target>, never the page list. During a build: the snapshot and the files only, and the page still gets
+ * the tag page:<kind>:<target> (tagWhileBuilding), so a publish in the desk replaces a page made during a deploy too.
+ * In draft mode (a preview link) the previewed page comes first.
  */
 export async function getSitePage<S extends z.ZodType>(kind: string, target: string, schema: S): Promise<z.output<S> | null> {
   const previewed = await fromPreview(kind, target, schema);
   if (previewed) return previewed;
 
-  if (!building()) {
+  if (building()) {
+    await tagWhileBuilding([pageTag(kind, target)]);
+  } else {
     const live = await fromApi(kind, target);
     if (live.kind === 'none') return null;
     if (live.kind === 'page') {
