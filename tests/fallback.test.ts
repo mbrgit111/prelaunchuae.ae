@@ -44,13 +44,40 @@ describe('when the content API is down', () => {
     expect((await getAllCards()).source).toBe('files');
   });
 
-  it('on the live site with nothing saved, passes the error up so the last good page stays', async () => {
+  /** A down API that records the "keep this page a minute" calls (fallback.ts). */
+  const downAndRecord = () => {
+    const kept: unknown[] = [];
+    vi.stubGlobal('fetch', async (input: string, init?: { next?: { revalidate?: unknown } }) => {
+      if (String(input).endsWith('/v1/health')) kept.push(init?.next?.revalidate);
+      throw new Error('connection refused');
+    });
+    return kept;
+  };
+
+  it('on the live site with nothing saved, lists use the older files for a minute; an unknown article is a temporary error', async () => {
     env.NODE_ENV = 'production';
     env.NEXT_PHASE = undefined;
-    down();
-    const { getAllCards, getPostDetail } = await import('../src/lib/content');
-    await expect(getAllCards()).rejects.toThrow(/content_api_unreachable/);
-    await expect(getPostDetail('anything-new')).rejects.toThrow();
+    const kept = downAndRecord();
+    const { getAllCards, getCategories, getSitemapEntries, getProjectPosts, getPostDetail, listPostsPage } = await import('../src/lib/content');
+    const set = await getAllCards();
+    expect(set.source).toBe('files');
+    expect(set.stale).toBe(true); // a listing page beyond the older files is an error, not a 404
+    expect((await listPostsPage({}, 99)).stale).toBe(true);
+    expect(Array.isArray(await getSitemapEntries())).toBe(true);
+    expect(await getProjectPosts('some-project')).toEqual([]);
+    expect(kept.every((k) => k === 60)).toBe(true);
+    await expect(getCategories()).rejects.toThrow(/content_api_unreachable/); // nothing saved: an unknown category is not a 404
+    await expect(getPostDetail('anything-new')).rejects.toThrow(/content_api_unreachable/);
+  });
+
+  it('on the live site, a saved article is shown and its page kept for a minute', async () => {
+    env.NODE_ENV = 'production';
+    env.NEXT_PHASE = undefined;
+    snapshot = SnapshotSchema.parse({ generatedAt: '2026-10-01T00:00:00.000Z', cards: [card], posts: { 'saved-post': detail } });
+    const kept = downAndRecord();
+    const { getPostDetail } = await import('../src/lib/content');
+    expect(await getPostDetail('saved-post')).toMatchObject({ kind: 'api', source: 'snapshot' });
+    expect(kept).toEqual([60]);
   });
 
   it('uses the live MBR backend and the site key when no API settings are given', async () => {

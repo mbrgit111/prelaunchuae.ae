@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PagesSnapshotSchema } from '../src/lib/content/page-types';
 import { SnapshotSchema } from '../src/lib/content/types';
 
-// Outage rules for SEO pages: on the live site an API that cannot be used must THROW (ISR keeps the cached page); during
-// `next build` it must fall back to the snapshot and the files; a build must not ask the API for single pages at all.
+// Outage rules for SEO pages: on the live site an API that cannot be used means the saved copy (snapshot, then files), and
+// the page is kept for one minute only (a fetch with revalidate 60, fallback.ts); during `next build` it falls back to the
+// snapshot and the files; a build must not ask the API for single pages at all.
 vi.setConfig({ testTimeout: 30_000 });
 
 let snapshot = SnapshotSchema.parse({ generatedAt: null });
@@ -25,9 +26,15 @@ const NOT_FOUND = (siteHasPages: boolean) => ({ error: { code: 'not_found', mess
 
 const live = () => { env.NODE_ENV = 'production'; delete env.NEXT_PHASE; };
 const building = () => { env.NODE_ENV = 'production'; env.NEXT_PHASE = 'phase-production-build'; };
+/** The "keep this page a minute" calls (fallback.ts): their revalidate and tags, recorded before any answer. */
+const kept: { revalidate: unknown; tags: string[] }[] = [];
+type Init = { next?: { revalidate?: unknown; tags?: string[] } };
+const note = (input: string, init?: Init) => {
+  if (String(input).endsWith('/v1/health')) kept.push({ revalidate: init?.next?.revalidate, tags: init?.next?.tags ?? [] });
+};
 const api = (handler: (url: URL) => Response | Promise<Response>) =>
-  vi.stubGlobal('fetch', async (input: string) => { const url = new URL(input); calls.push(`${url.pathname}${url.search}`); return handler(url); });
-const down = () => vi.stubGlobal('fetch', async (input: string) => { calls.push(String(input)); throw new Error('connection refused'); });
+  vi.stubGlobal('fetch', async (input: string, init?: Init) => { note(input, init); const url = new URL(input); calls.push(`${url.pathname}${url.search}`); return handler(url); });
+const down = () => vi.stubGlobal('fetch', async (input: string, init?: Init) => { note(input, init); calls.push(String(input)); throw new Error('connection refused'); });
 
 const load = async () => {
   const files = await import('../src/lib/content/page-files');
@@ -43,6 +50,7 @@ const load = async () => {
 beforeEach(() => {
   vi.resetModules();
   calls.length = 0;
+  kept.length = 0;
   env.CONTENT_API_URL = 'https://api.example.com';
   env.CONTENT_SITE_KEY = 'pk_x';
   snapshot = SnapshotSchema.parse({ generatedAt: null });
@@ -50,29 +58,88 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-describe('on the live site an unusable API throws, so the cached page stays', () => {
-  it('unreachable, 5xx and an unreadable 200 throw for a page, the list and the titles', async () => {
+describe('on the live site an unusable API means the saved copy, kept for one minute', () => {
+  it('unreachable, 5xx and an unreadable 200: the page, the list and the titles come from the saved copy, never an error', async () => {
     live();
     for (const stub of [down, () => api(() => json({ error: 'boom' }, 503)), () => api(() => new Response('<html>not json</html>', { status: 200 }))]) {
       stub();
       vi.resetModules();
+      kept.length = 0;
       const m = await load();
-      await expect(m.getSitePage(m.landing.kind, m.landing.target, m.schema)).rejects.toThrow(/pages_api_/);
-      await expect(m.getPageIndex()).rejects.toThrow(/pages_api_/);
-      await expect(m.getPageMeta('/')).rejects.toThrow(/pages_api_/);
+      expect(m.shown(await m.getSitePage(m.landing.kind, m.landing.target, m.schema))).toBe('Intro from the copy file');
+      expect((await m.getPageIndex()).source).toBe('files');
+      expect(await m.getPageMeta('/')).toBeNull();
+      // Each fallback caps the page at a minute, tagged so a publish in the desk replaces it at once.
+      expect(kept.length).toBeGreaterThanOrEqual(3);
+      expect(kept.every((k) => k.revalidate === 60)).toBe(true);
+      expect(kept.some((k) => k.tags.includes(m.pageTag(m.landing.kind, m.landing.target)))).toBe(true);
     }
+  });
+
+  it('prefers the snapshot over the files when the API fails', async () => {
+    live();
+    const { landing, files, mark } = await load();
+    const content = mark(files.fileSitePage(landing.kind, landing.target), 'From the snapshot');
+    snapshot = SnapshotSchema.parse({
+      pages: PagesSnapshotSchema.parse({ index: [landing], items: { [`${landing.kind}:${landing.target}`]: { kind: landing.kind, target: landing.target, path: landing.path, content } } }),
+      generatedAt: null,
+    });
+    down();
+    vi.resetModules();
+    const m = await load();
+    expect(m.shown(await m.getSitePage(landing.kind, landing.target, m.schema))).toBe('From the snapshot');
   });
 
   it('is never short-circuited: a good answer right after a failure is used', async () => {
     live();
     let failing = true;
-    const { landing, files } = await load();
-    const content = files.fileSitePage(landing.kind, landing.target);
+    const { landing, files, mark } = await load();
+    const content = mark(files.fileSitePage(landing.kind, landing.target), 'From the desk');
     api(() => (failing ? json({ error: 'x' }, 500) : json({ kind: landing.kind, target: landing.target, path: landing.path, content })));
     const m = await load();
-    await expect(m.getSitePage(m.landing.kind, m.landing.target, m.schema)).rejects.toThrow();
+    expect(m.shown(await m.getSitePage(m.landing.kind, m.landing.target, m.schema))).toBe('Intro from the copy file');
     failing = false;
-    expect(m.shown(await m.getSitePage(landing.kind, landing.target, m.schema))).toBe(m.shown(content));
+    expect(m.shown(await m.getSitePage(landing.kind, landing.target, m.schema))).toBe('From the desk');
+  });
+
+  it('an address the saved list does not know is an error, not a 404 (it may have been published since the deploy)', async () => {
+    live();
+    down();
+    const m = await load();
+    expect((await m.getPageIndex()).stale).toBe(true);
+    await expect(m.getLanding('published-after-the-deploy')).rejects.toThrow(/pages_api_list_unavailable/);
+  });
+
+  it("a 404 that says nothing about the site (the host's own page) is a failure: saved copy, kept a minute", async () => {
+    live();
+    api(() => new Response('<html>Not Found</html>', { status: 404 }));
+    kept.length = 0;
+    const m = await load();
+    expect(m.shown(await m.getSitePage(m.landing.kind, m.landing.target, m.schema))).toBe('Intro from the copy file');
+    expect((await m.getPageIndex()).stale).toBe(true);
+    expect(kept.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('the saved list stays final during an outage: a page it does not list does not come back from the copy files', async () => {
+    live();
+    const { landing } = await load();
+    const other = { ...landing, target: 'another-page', path: '/another-page' };
+    snapshot = SnapshotSchema.parse({ generatedAt: null, pages: PagesSnapshotSchema.parse({ index: [other] }) });
+    down();
+    vi.resetModules();
+    const m = await load();
+    expect(await m.getSitePage(landing.kind, landing.target, m.schema)).toBeNull();
+  });
+
+  it('a page made from a good answer is not shortened', async () => {
+    live();
+    const { landing, files } = await load();
+    const content = files.fileSitePage(landing.kind, landing.target);
+    api((url) => (url.pathname === '/v1/public/page' ? json({ kind: landing.kind, target: landing.target, path: landing.path, content }) : json({ items: [] })));
+    kept.length = 0;
+    const m = await load();
+    expect(await m.getSitePage(landing.kind, landing.target, m.schema)).toBeTruthy();
+    expect(kept).toEqual([]);
   });
 
   it('a 404 still means: siteHasPages true = no page, false = the saved copy and the files', async () => {

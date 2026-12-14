@@ -6,14 +6,16 @@
  *   3. data/posts.json, the older articles. They stay until the migration is confirmed, and they show whenever
  *      the API has no post with the same address.
  *
- * On a live site a failing API never replaces a good page with a thinner one: with no snapshot to fall back on,
- * the error is passed up and Next.js keeps serving the last page that worked.
+ * On a live site a failing API means the saved copy (the snapshot, then the older files), and the page is kept for one
+ * minute only (fallback.ts), so it is made again from the desk as soon as the backend answers. Only a single article or
+ * author with nothing saved anywhere is an error: a temporary one, which search engines retry (unlike a "not found").
  */
 import 'server-only';
 import { cookies, draftMode } from 'next/headers';
 import { getPosts } from '@/data';
 import type { Post } from '@/data';
-import { apiSettings, fetchContent, postTag, type ApiResult } from './client';
+import { apiSettings, fetchContent, listTag, postTag, type ApiResult } from './client';
+import { keepBriefly } from './fallback';
 import { applyFilter, newestFirst, pageByNumber, pageOf, type ListFilter } from './lists';
 import { readSnapshot, snapshotHasContent } from './snapshot';
 import {
@@ -42,10 +44,10 @@ const isLiveRuntime = () => process.env.NODE_ENV === 'production' && !isBuild();
 const apiConfigured = () => Boolean(apiSettings().url && apiSettings().key);
 
 /**
- * The API could not answer. Use the saved snapshot if it has something. On a live site with nothing saved,
- * throw so the last good page stays up. Anywhere else (build, laptop, not set up) the older files are used.
+ * The live site's API failed (not "not found", not "not set up"): the saved copy is used and the page is kept for a
+ * minute (keepBriefly). Anywhere else (build, laptop, not set up) the saved copy and the older files are used as before.
  */
-function mustThrow(result: Extract<ApiResult<unknown>, { ok: false }>): boolean {
+function liveFailure(result: Extract<ApiResult<unknown>, { ok: false }>): boolean {
   return result.status === 0 && result.reason !== 'not_configured' && isLiveRuntime() && apiConfigured();
 }
 
@@ -72,12 +74,14 @@ export const isFileSlug = async (slug: string) => (await getPosts()).some((post)
 
 // ---------- Lists ----------
 
-export type CardSet = { cards: PostCard[]; source: ContentSource };
+/** `stale`: the live API failed and nothing was saved, so the list holds only the older file articles. */
+export type CardSet = { cards: PostCard[]; source: ContentSource; stale?: boolean };
 
 /** Every published post, newest first: API (or snapshot) posts, then older file articles the API does not replace. */
 export async function getAllCards(): Promise<CardSet> {
   let cards: PostCard[] = [];
   let source: ContentSource = 'files';
+  let stale = false;
 
   let cursor: string | undefined;
   let failure: Extract<ApiResult<unknown>, { ok: false }> | null = null;
@@ -97,18 +101,19 @@ export async function getAllCards(): Promise<CardSet> {
     cards = fromApi;
     source = 'api';
   } else {
+    if (liveFailure(failure)) await keepBriefly(['posts', listTag(), 'posts:list']);
     const snap = readSnapshot();
     if (snapshotHasContent(snap)) {
       cards = snap.cards;
       source = 'snapshot';
-    } else if (mustThrow(failure)) {
-      throw new Error(`content_api_${failure.reason}`);
+    } else {
+      stale = liveFailure(failure);
     }
   }
 
   const taken = new Set(cards.map((card) => card.slug));
   const older = (await getPosts()).filter((post) => !taken.has(post.slug)).map(fileCard);
-  return { cards: [...cards, ...older].sort(newestFirst), source };
+  return { cards: [...cards, ...older].sort(newestFirst), source, ...(stale ? { stale } : {}) };
 }
 
 export type PostPage = { items: PostCard[]; nextCursor: string | null; total: number; source: ContentSource };
@@ -120,20 +125,22 @@ export async function listPosts(filter: ListFilter & { cursor?: string; size?: n
   return { ...page, total: matching.length, source };
 }
 
-export type NumberedPage = { items: PostCard[]; page: number; totalPages: number; hasNext: boolean; total: number; source: ContentSource };
+export type NumberedPage = { items: PostCard[]; page: number; totalPages: number; hasNext: boolean; total: number; source: ContentSource; stale?: boolean };
 
 /** One numbered page (1, 2, 3...). The "Load more" link on a list points at the next number. */
 export async function listPostsPage(filter: ListFilter, page: number, size = PAGE_SIZE): Promise<NumberedPage> {
-  const { cards, source } = await getAllCards();
+  const { cards, source, stale } = await getAllCards();
   const matching = applyFilter(cards, filter);
-  return { ...pageByNumber(matching, page, size), total: matching.length, source };
+  return { ...pageByNumber(matching, page, size), total: matching.length, source, stale };
 }
 
 /** Posts that name a project (set in the desk). For the "Reading about this project" block. API only: files and snapshots carry no such link. */
 export async function getProjectPosts(projectSlug: string, count = 3): Promise<PostCard[]> {
   if (!/^[a-z0-9-]{1,90}$/.test(projectSlug)) return [];
   const result = await fetchContent(`/posts?limit=${count}&project=${encodeURIComponent(projectSlug)}`, PostListSchema, { tags: ['posts:list'] });
-  return result.ok ? result.data.items : [];
+  if (result.ok) return result.data.items;
+  if (liveFailure(result)) await keepBriefly(['posts', listTag(), 'posts:list']); // the block comes back within a minute
+  return [];
 }
 
 /** The most recent posts for "latest" blocks on other pages. */
@@ -163,8 +170,12 @@ export async function getPostDetail(slug: string): Promise<PostResult | null> {
 
   if (result.status === 0) {
     const saved = readSnapshot().posts[slug];
+    if (liveFailure(result)) {
+      // Nothing saved anywhere: a temporary error (search engines retry it), never a "not found" for an article that exists.
+      if (!saved && !(await isFileSlug(slug))) throw new Error(`content_api_${result.reason}`);
+      await keepBriefly([postTag(slug)]);
+    }
     if (saved) return { kind: 'api', post: saved, source: 'snapshot', preview: false };
-    if (mustThrow(result) && !(await isFileSlug(slug))) throw new Error(`content_api_${result.reason}`);
   }
   const file = (await getPosts()).find((post) => post.slug === slug);
   return file ? { kind: 'file', post: file } : null;
@@ -176,9 +187,11 @@ export async function getCategories(): Promise<Category[]> {
   const result = await fetchContent('/categories', CategoryListSchema, { tags: ['posts:categories'] });
   if (result.ok) return result.data.items;
   const saved = readSnapshot().categories;
-  if (saved.length) return saved;
-  if (mustThrow(result as Extract<ApiResult<unknown>, { ok: false }>)) throw new Error(`content_api_${result.reason}`);
-  return [];
+  if (liveFailure(result as Extract<ApiResult<unknown>, { ok: false }>)) {
+    if (!saved.length) throw new Error(`content_api_${result.reason}`); // nothing saved: an unknown category is not a 404
+    await keepBriefly(['posts', listTag(), 'posts:categories']);
+  }
+  return saved;
 }
 
 export async function getAuthor(slug: string): Promise<Author | null> {
@@ -186,9 +199,11 @@ export async function getAuthor(slug: string): Promise<Author | null> {
   if (result.ok) return result.data;
   if (result.status === 404) return null;
   const saved = readSnapshot().authors[slug];
-  if (saved) return saved;
-  if (mustThrow(result)) throw new Error(`content_api_${result.reason}`);
-  return null;
+  if (liveFailure(result)) {
+    if (!saved) throw new Error(`content_api_${result.reason}`); // nothing saved: a temporary error, not a "not found"
+    await keepBriefly([`author:${slug}`]);
+  }
+  return saved ?? null;
 }
 
 export async function getRedirects(): Promise<RedirectRule[]> {
@@ -204,7 +219,7 @@ export async function getSitemapEntries(): Promise<SitemapEntry[]> {
   if (result.ok) entries = result.data.items;
   else {
     entries = readSnapshot().sitemap;
-    if (!entries.length && mustThrow(result as Extract<ApiResult<unknown>, { ok: false }>)) throw new Error(`content_api_${result.reason}`);
+    if (liveFailure(result as Extract<ApiResult<unknown>, { ok: false }>)) await keepBriefly(['posts', listTag(), 'posts:sitemap']);
   }
   const taken = new Set(entries.map((entry) => entry.path));
   const older = (await getPosts())

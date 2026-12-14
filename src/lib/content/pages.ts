@@ -19,6 +19,7 @@ import type { z } from 'zod';
 import { config } from '@/site';
 import { REVALIDATE_SECONDS, apiSettings, fetchContent } from './client';
 import { LIVE_API } from './settings';
+import { keepBriefly } from './fallback';
 import { fileIndex, fileMeta, fileSitePage } from './page-files';
 import {
   PageIndexSchema,
@@ -39,27 +40,28 @@ export const pagesTag = () => `pages:${config.contentKey}`;
 export const pageTag = (kind: string, target: string) => `page:${kind}:${target}`;
 export const pageMetaTag = () => `page-meta:${config.contentKey}`;
 
-export type PageIndex = { source: ContentSource; items: PageIndexItem[] };
+/** `stale`: the live API failed, so the list is the saved one and may lack a page published since the last deploy. */
+export type PageIndex = { source: ContentSource; items: PageIndexItem[]; stale?: boolean };
 
 // Two modes. During `next build` a backend outage must never fail the build: pages fall back to the snapshot and the copy files,
 // and an API that cannot be reached is not asked again for ten seconds. On the live site (production runtime) nothing is
-// skipped and nothing degrades: an API that cannot be reached, times out, answers 5xx or sends an unreadable body THROWS,
-// so Next.js keeps the page it already has (ISR) instead of caching a thinner one for a day. (A first visit to a page that
-// was never made, during an outage, gets an error page: there is nothing good to keep.)
+// skipped: every page asks the API. If it cannot be reached, times out, answers 5xx or sends an unreadable body, the page is
+// made from the saved copy (the snapshot, then the files) and kept for one minute only (fallback.ts): a first visit never
+// gets an error page, and nothing older than the desk is kept once the backend answers again.
 const building = () => process.env.NEXT_PHASE === 'phase-production-build';
 const liveRuntime = () => process.env.NODE_ENV === 'production' && !building();
 const RETRY_AFTER_MS = 10_000;
 let downUntil = 0;
 
-const unavailable = (reason: string) => new Error(`pages_api_${reason}`);
 
 async function ask<S extends z.ZodType>(path: string, schema: S, tags: string[]) {
   if (!pagesFromApi()) return { ok: false as const, status: 0, reason: 'not_configured' };
   if (building() && Date.now() < downUntil) return { ok: false as const, status: 0, reason: 'recently_unreachable' };
   const result = await fetchContent(path, schema, { bare: true, tags });
-  if (!result.ok && result.status === 0 && result.reason !== 'not_configured') {
-    if (liveRuntime()) throw unavailable(result.reason);
-    if (building()) downUntil = Date.now() + RETRY_AFTER_MS;
+  if (!result.ok && result.reason !== 'not_configured') {
+    // A 404 here is the host's own page (the routes exist), e.g. while the backend redeploys: a failure like the others.
+    if (liveRuntime()) await keepBriefly(tags);
+    if (building() && result.status === 0) downUntil = Date.now() + RETRY_AFTER_MS;
   }
   return result;
 }
@@ -79,9 +81,10 @@ export const pagesFromApi = () => apiSettings().key !== LIVE_API.key;
 export const getPageIndex = cache(async (): Promise<PageIndex> => {
   const result = await ask('/pages', PageIndexSchema, ['pages', pagesTag()]);
   if (result.ok && result.data.items.length > 0) return { source: 'api', items: result.data.items };
+  const stale = !result.ok && result.reason !== 'not_configured' && liveRuntime();
   const saved = readSnapshot().pages.index;
-  if (saved.length > 0) return { source: 'snapshot', items: saved };
-  return { source: 'files', items: fileIndex() };
+  if (saved.length > 0) return { source: 'snapshot', items: saved, ...(stale ? { stale } : {}) };
+  return { source: 'files', items: fileIndex(), ...(stale ? { stale } : {}) };
 });
 
 export const pagesOfKind = async (kind: string) => (await getPageIndex()).items.filter((item) => item.kind === kind);
@@ -116,14 +119,17 @@ function siteHasPages(body: unknown): boolean | null {
 /**
  * One page from the API, tagged page:<kind>:<target> and nothing else (publishing another page leaves this one alone).
  * The source rule needs no list: 200 is the page; 404 with siteHasPages true means "no such page" (final); 404 with
- * siteHasPages false means the snapshot, then the files. On the live site anything else (unreachable, slow, 5xx, an
- * unreadable reply) throws so the cached page stays; elsewhere it means the snapshot, then the files.
+ * siteHasPages false means the snapshot, then the files. Anything else (unreachable, slow, 5xx, an unreadable reply) also
+ * means the snapshot, then the files; on the live site that page is then kept for one minute only (keepBriefly).
  */
 async function fromApi(kind: string, target: string): Promise<Answer> {
   const { url, key } = apiSettings();
   if (!url || !key || !pagesFromApi()) return { kind: 'fallback' };
-  const fail = (reason: string): Answer => {
-    if (liveRuntime()) throw unavailable(reason);
+  const fail = async (reason: string): Promise<Answer> => {
+    if (liveRuntime()) {
+      console.warn(`[seo-pages] ${kind}:${target} made from the saved copy for a minute (${reason})`);
+      await keepBriefly([pageTag(kind, target)]);
+    }
     return { kind: 'fallback' };
   };
   let res: Response;
@@ -136,7 +142,11 @@ async function fromApi(kind: string, target: string): Promise<Answer> {
   } catch {
     return fail('unreachable');
   }
-  if (res.status === 404) return siteHasPages(await res.json().catch(() => null)) === true ? { kind: 'none' } : { kind: 'fallback' };
+  if (res.status === 404) {
+    const has = siteHasPages(await res.json().catch(() => null));
+    // A 404 that says nothing about the site (the host's own page, e.g. while the backend redeploys) is a failure, not an answer.
+    return has === true ? { kind: 'none' } : has === false ? { kind: 'fallback' } : fail('http_404');
+  }
   if (!res.ok) return fail(`http_${res.status}`);
   const parsed = PageReplySchema.safeParse(await res.json().catch(() => null));
   return parsed.success ? { kind: 'page', content: parsed.data.content } : fail('unexpected_shape');
@@ -145,13 +155,14 @@ async function fromApi(kind: string, target: string): Promise<Answer> {
 /**
  * The saved copy: the snapshot, then the files. During a build this is the only source (the prebuild step has just saved
  * the snapshot, so a build makes no per-page API calls). A non-empty snapshot list is the API's answer at that time: a page
- * missing from it is "no page", exactly as a 404 with siteHasPages true is at runtime.
+ * missing from it is "no page", exactly as a 404 with siteHasPages true is at runtime. That holds during an outage too: a page
+ * unpublished before the deploy does not come back from the copy files.
  */
 async function fromSaved<S extends z.ZodType>(kind: string, target: string, schema: S): Promise<z.output<S> | null> {
   const saved = readSnapshot().pages;
   const inSnapshot = await usable(saved.items[key(kind, target)]?.content, schema);
   if (inSnapshot) return inSnapshot;
-  if (building() && saved.index.length > 0 && !saved.index.some((item) => item.kind === kind && item.target === target)) return null;
+  if (saved.index.length > 0 && !saved.index.some((item) => item.kind === kind && item.target === target)) return null;
   return usable(fileSitePage(kind, target), schema);
 }
 

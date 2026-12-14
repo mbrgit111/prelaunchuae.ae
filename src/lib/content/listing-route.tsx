@@ -26,6 +26,8 @@ type Section = { base: string; filter: ListFilter; title: string; description: s
 async function build(section: Section, rawPage: string | undefined) {
   const page = pageNumber(rawPage, section.base);
   const data = await listPostsPage(section.filter, page);
+  // Posts could not be read on the live site and nothing was saved: an error (the page Next.js has stays), never a 404.
+  if (data.stale && (page > data.totalPages || data.total === 0)) throw new Error('content_api_list_unavailable');
   if (page > data.totalPages) notFound();
   return { page, data };
 }

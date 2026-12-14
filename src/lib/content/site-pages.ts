@@ -12,7 +12,12 @@ export const getLanding = cache(async (slug: string) => {
   // The one route with open-ended addresses: an address the list does not know (API, snapshot or files) is a 404 without
   // asking about it. A previewed draft is not in the list yet, so a preview skips this check.
   const index = (await draftMode()).isEnabled ? null : await getPageIndex();
-  if (index && !index.items.some((item) => item.kind === 'landing' && item.target === slug)) return null;
+  if (index && !index.items.some((item) => item.kind === 'landing' && item.target === slug)) {
+    // The live API failed and the saved list does not know this address: it may have been published since the last deploy, so
+    // it is not a 404. An error keeps the page Next.js already has (or is a temporary error for a page never made).
+    if (index.stale) throw new Error('pages_api_list_unavailable');
+    return null;
+  }
   const content = await getSitePage('landing', slug, LandingContentSchema);
   return content ? { ...content, slug } : null;
 });
