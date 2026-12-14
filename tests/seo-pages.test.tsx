@@ -81,6 +81,16 @@ describe('source rule: API, then snapshot, then the copy files', () => {
     expect((await getLanding(SLUG))?.h1).toBe('Edited in the desk');
   });
 
+  it('never reads pages with the borrowed Net Capital key: no API call, the copy files win', async () => {
+    env.CONTENT_SITE_KEY = 'pk_placeholder_netcapital';
+    stubApi({ pages: [landingPage(asJson(fileLanding), 'a-net-capital-page')] });
+    const { getPageIndex, getProjectEditorial, getLanding } = await load();
+    expect(await getProjectEditorial('palm-springs')).toEqual(projectEditorial('palm-springs'));
+    expect(await getLanding('a-net-capital-page')).toBeNull();
+    expect((await getPageIndex()).source).toBe('files');
+    expect(calls.filter((c) => /\/v1\/public\/(pages|page\?|page-meta)/.test(c))).toEqual([]);
+  });
+
   it('treats a page the API does not have (404 with siteHasPages true) as unpublished, even if a file exists', async () => {
     stubApi({ pages: [landingPage(asJson(fileLanding), 'another-page')] });
     const { getLanding, getProjectEditorial } = await load();

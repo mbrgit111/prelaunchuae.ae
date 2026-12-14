@@ -18,6 +18,7 @@ import { cache } from 'react';
 import type { z } from 'zod';
 import { config } from '@/site';
 import { REVALIDATE_SECONDS, apiSettings, fetchContent } from './client';
+import { LIVE_API } from './settings';
 import { fileIndex, fileMeta, fileSitePage } from './page-files';
 import {
   PageIndexSchema,
@@ -45,6 +46,7 @@ const RETRY_AFTER_MS = 10_000;
 let downUntil = 0;
 
 async function ask<S extends z.ZodType>(path: string, schema: S, tags: string[]) {
+  if (!pagesFromApi()) return { ok: false as const, status: 0, reason: 'not_configured' };
   if (Date.now() < downUntil) return { ok: false as const, status: 0, reason: 'recently_unreachable' };
   const result = await fetchContent(path, schema, { bare: true, tags });
   if (!result.ok && result.status === 0 && result.reason !== 'not_configured') downUntil = Date.now() + RETRY_AFTER_MS;
@@ -52,6 +54,13 @@ async function ask<S extends z.ZodType>(path: string, schema: S, tags: string[])
 }
 
 const key = (kind: string, target: string) => `${kind}:${target}`;
+
+/**
+ * SEO pages come only from this site's own record in the backend. Until a PrelaunchUAE key is set (CONTENT_SITE_KEY),
+ * the site borrows the Net Capital key for the blog; pages asked with that key would be Net Capital's (and Net Capital's
+ * "no such page" would hide this site's project copy), so with the borrowed key pages come from the snapshot and files.
+ */
+export const pagesFromApi = () => apiSettings().key !== LIVE_API.key;
 
 // ---------- The list of pages ----------
 
@@ -77,7 +86,7 @@ async function usable<S extends z.ZodType>(raw: unknown, schema: S): Promise<z.o
 
 /** A person with a preview link sees the unpublished version of the page being previewed, fetched fresh and never cached. */
 async function fromPreview<S extends z.ZodType>(kind: string, target: string, schema: S) {
-  if (!(await draftMode()).isEnabled) return null;
+  if (!pagesFromApi() || !(await draftMode()).isEnabled) return null;
   const token = (await cookies()).get(PAGE_PREVIEW_COOKIE)?.value;
   if (!token) return null;
   const preview = await fetchContent(`/preview-page/${encodeURIComponent(token)}`, PreviewPageSchema, { preview: true, bare: true });
@@ -100,7 +109,7 @@ function siteHasPages(body: unknown): boolean | null {
  */
 async function fromApi(kind: string, target: string): Promise<Answer> {
   const { url, key } = apiSettings();
-  if (!url || !key || Date.now() < downUntil) return { kind: 'fallback' };
+  if (!url || !key || !pagesFromApi() || Date.now() < downUntil) return { kind: 'fallback' };
   try {
     const res = await fetch(`${url}/v1/public/page?kind=${encodeURIComponent(kind)}&target=${encodeURIComponent(target)}`, {
       headers: { 'X-Site-Key': key, Accept: 'application/json' },

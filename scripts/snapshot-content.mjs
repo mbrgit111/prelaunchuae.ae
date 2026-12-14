@@ -37,6 +37,8 @@ const savedBefore = () => {
 };
 async function snapshotPages() {
   const empty = { index: [], items: {}, meta: {} };
+  // The borrowed Net Capital key would save Net Capital's pages as this site's: pages need this site's own key.
+  if (key === "pk_placeholder_netcapital") return empty;
   let index;
   try {
     index = (await get("/pages")).items;
