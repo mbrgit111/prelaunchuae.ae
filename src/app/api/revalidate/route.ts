@@ -40,12 +40,15 @@ export async function POST(request: Request) {
     for (const tag of tags) revalidateTag(tag, 'max');
     return NextResponse.json({ ok: true, paths: 0, tags: tags.length }, { headers: noStore });
   }
-  // An SEO page (page.published / page.unpublished) changed. Stale-while-revalidate, never a hard expire and never a path
-  // refresh: a hard-expired page on a route with dynamicParams = false (area, bedroom and post pages) answers 404 until the next
-  // deploy. Every page read carries its own tag (and sitemap reads the index tag), so the tags alone refresh the right pages:
+  // An SEO page (page.published / page.unpublished) changed. Page and title tags are refreshed stale-while-revalidate, never
+  // hard-expired and never by path: a hard-expired page on a route with dynamicParams = false (area, bedroom, project and post
+  // pages) answers 404 until the next deploy. Every page read carries its own tag, so the tags alone refresh the right pages:
   // the next visit may still show the old page, the one after shows the new one.
+  // The list tags (pages, pages:<site>) are the exception: only the sitemap, the HTML sitemap and the landing route
+  // (dynamicParams = true) read the list, so they can safely be expired at once. Then a brand-new landing page is a 200 on its
+  // first visit and an unpublished one a 404, instead of a page built from the stale list and kept for a day.
   if (payload.event === 'page.published' || payload.event === 'page.unpublished') {
-    for (const tag of tags) revalidateTag(tag, 'max');
+    for (const tag of tags) revalidateTag(tag, tag === 'pages' || tag.startsWith('pages:') ? { expire: 0 } : 'max');
     return NextResponse.json({ ok: true, paths: 0, tags: tags.length }, { headers: noStore });
   }
   // An article or an SEO page (event post.* / page.published / page.unpublished) went live, changed or was taken down: data first, so the next visit fetches fresh content, then the pages.

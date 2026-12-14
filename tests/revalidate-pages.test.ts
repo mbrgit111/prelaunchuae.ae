@@ -28,10 +28,10 @@ beforeEach(() => {
 
 describe('POST /api/revalidate for SEO pages', () => {
   for (const event of ['page.published', 'page.unpublished']) {
-    it(`${event}: tags only, stale-while-revalidate, no path refresh`, async () => {
+    it(`${event}: page tags stale-while-revalidate, list tag expired, no path refresh`, async () => {
       const res = await send({ event, tags: ['page:landing:a-page', 'pages:key'], paths: ['/a-page', '/sitemap.xml'] });
       expect(res.status).toBe(200);
-      expect(tagCalls).toEqual([['page:landing:a-page', 'max'], ['pages:key', 'max']]);
+      expect(tagCalls).toEqual([['page:landing:a-page', 'max'], ['pages:key', { expire: 0 }]]); // the list may expire at once; page tags never do
       expect(pathCalls).toEqual([]);
     });
   }
