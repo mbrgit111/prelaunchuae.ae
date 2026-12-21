@@ -39,6 +39,10 @@ const nextConfig: NextConfig = {
       { source: '/:path*', has: [{ type: 'host', value: 'www.prelaunchuae.com' }], destination: 'https://prelaunchuae.com/:path*', statusCode: 301 },
     ];
   },
+  // /sitemap.xml is served from app/sitemaps/sitemap.ts, so it refreshes when the desk publishes (see the note there).
+  async rewrites() {
+    return [{ source: '/sitemap.xml', destination: '/sitemaps/sitemap/all.xml' }];
+  },
   async headers() {
     return [
       { source: '/:path*', headers: securityHeaders },
